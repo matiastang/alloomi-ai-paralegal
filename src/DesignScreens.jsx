@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { renderAsync } from "docx-preview";
 import Mark from "mark.js";
+import { generateReviewPackage } from "./reviewPackage.js";
 import "./designScreens.css";
 
 const requestedScreen =
@@ -2029,6 +2030,8 @@ function ExportModal({
   embedded = false,
 }) {
   const unresolved = issues.length - processed;
+  const edited = issues.filter((issue) => issue.status === "已编辑").length;
+  const selectedCount = Object.values(exportOptions).filter(Boolean).length;
 
   return (
     <div className={`hf-overlay-screen${embedded ? " hf-export-overlay-embedded" : ""}`}>
@@ -2043,7 +2046,7 @@ function ExportModal({
         <div className="hf-modal-body">
           <div className="hf-export-metrics">
             <div><strong>{processed}</strong><span>已确认建议</span></div>
-            <div><strong>2</strong><span>人工编辑</span></div>
+            <div><strong>{edited}</strong><span>人工编辑</span></div>
             <div className={unresolved ? "warning" : ""}><strong>{unresolved}</strong><span>未决问题</span></div>
             <div><strong>0</strong><span>结构校验错误</span></div>
           </div>
@@ -2062,7 +2065,7 @@ function ExportModal({
           )}
           <div className="hf-export-file">
             <span className="hf-word-icon"><Icon name="ri-file-word-2-line" /></span>
-            <div><strong>云途科技_SaaS服务采购合同_Review_Package_V3</strong><small>预计 5 个文件 · 新 ContractVersion · Execution Trace 已启用</small></div>
+            <div><strong>云途科技_SaaS服务采购合同_Review_Package_V3</strong><small>预计 {selectedCount} 个文件 · 新 ContractVersion</small></div>
             <Tag tone="green">原件受保护</Tag>
           </div>
           <fieldset className="hf-export-options">
@@ -2072,7 +2075,6 @@ function ExportModal({
               ["comments", "带批注 Word", "未写入的建议与协作问题"],
               ["summary", "审查意见摘要", "风险、业务影响和下一步"],
               ["issues", "完整问题清单", "证据、状态、owner 与置信度"],
-              ["trace", "Execution Trace", "AI 处理与人工确认链路"],
             ].map(([key, label, help]) => (
               <label key={key}>
                 <button
@@ -2165,7 +2167,6 @@ export function DesignScreens() {
     comments: true,
     summary: true,
     issues: true,
-    trace: false,
   });
   const fileInputRef = useRef(null);
 
@@ -2264,39 +2265,23 @@ export function DesignScreens() {
     setEditing((current) => !current);
   };
 
-  const generatePackage = () => {
+  const generatePackage = async () => {
     setGenerating(true);
     setGenerated(false);
-    window.setTimeout(() => {
-      const selectedFiles = Object.entries(exportOptions)
-        .filter(([, enabled]) => enabled)
-        .map(([key]) => key)
-        .join(", ");
-      const body = [
-        "# Alloomi Review Package",
-        "",
-        "合同：SaaS 服务采购合同 V3",
-        `处理进度：${processed}/${issues.length}`,
-        `包含内容：${selectedFiles}`,
-        "",
-        "## 问题清单",
-        ...issues.map(
-          (issue) =>
-            `- ${issue.id} | ${issue.title} | ${issue.clause} | ${issue.severity}风险 | ${issue.status}`,
-        ),
-        "",
-        "本文件由 Alloomi AI Paralegal 生成，请由法务 Owner 完成最终确认。",
-      ].join("\n");
-      const url = URL.createObjectURL(new Blob([body], { type: "text/markdown;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "Alloomi_Review_Package_V3.md";
-      link.click();
-      URL.revokeObjectURL(url);
-      setGenerating(false);
+    try {
+      const fileCount = await generateReviewPackage(issues, exportOptions);
       setGenerated(true);
-      notify("Review Package 已生成并开始下载");
-    }, 900);
+      notify(
+        fileCount > 1
+          ? `Review Package 已生成（${fileCount} 个文件）并开始下载`
+          : "Review Package 已生成并开始下载",
+      );
+    } catch (error) {
+      console.error("Review Package 导出失败", error);
+      notify("导出失败，请重试");
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const workspaceProps = {
