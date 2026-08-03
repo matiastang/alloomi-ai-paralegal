@@ -1021,6 +1021,10 @@
   color: #7252c6;
 }
 
+.hf-view-switch button.green {
+  color: #2f9e5f;
+}
+
 .hf-doc-tools {
   display: flex;
   align-items: center;
@@ -1239,6 +1243,16 @@
   background: #e7eefb;
   color: #2e6ea0;
 }
+/* 处理结果视图：已采纳/已编辑 → 绿色，已驳回 → 灰色 */
+.hf-document-docx .hf-doc-anchor-resolved {
+  background: #e2f5e9;
+  color: #3d7a4e;
+}
+.hf-document-docx .hf-doc-anchor-rejected {
+  background: #eceff3;
+  color: #7a8699;
+  text-decoration: line-through;
+}
 .hf-document-docx .hf-doc-anchor.hf-doc-active {
   box-shadow: 0 0 0 2px rgba(232, 77, 85, 0.35);
 }
@@ -1267,6 +1281,17 @@
   line-height: 1.7;
 }
 
+/* 修订标记（处理结果视图）：docx-preview 把 w:ins/w:del 渲染为 <ins>/<del> */
+.hf-document-docx ins {
+  color: #1d5fd0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.hf-document-docx del {
+  color: #c23b45;
+  text-decoration: line-through;
+}
+
 /* 原文纯净模式：隐藏标注高亮与 anchor，呈现干净原文（标记 DOM 保留以便联动） */
 .hf-document-docx.hf-doc-plain .hf-doc-mark,
 .hf-document-docx.hf-doc-plain .hf-doc-mark.hf-doc-active {
@@ -1287,8 +1312,7 @@
   padding: 40px;
   text-align: center;
   color: #b4263a;
-  font-family: Inter, "PingFang SC", sans-serif;
-}
+  font-family: Inter, "PingFang SC", sans-serif;}
 
 .hf-issue-panel {
   min-width: 0;

@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { renderAsync } from "docx-preview";
 import Mark from "mark.js";
 import { generateReviewPackage } from "./reviewPackage.js";
+import { packVariant } from "./contractVersions.js";
+import { applyIssueAction, seedIssues } from "./issueActions.js";
 import "./designScreens.css";
 
 const requestedScreen =
@@ -1618,6 +1620,7 @@ function Workspace({
             <div className="hf-view-switch">
               <button className={!compare && documentView === "original" ? "active" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("original"); }}>原文</button>
               <button className={!compare && documentView === "redline" ? "active blue" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("redline"); }}>红线</button>
+              <button className={!compare && documentView === "working" ? "active green" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("working"); }}>处理结果</button>
               <button className={compare ? "active violet" : ""} type="button" onClick={onOpenCompare}>版本对比</button>
               <button className={!compare && documentView === "summary" ? "active" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("summary"); }}>审查摘要</button>
             </div>
@@ -1640,7 +1643,7 @@ function Workspace({
           ) : documentView === "summary" ? (
             <ReviewSummary issues={issues} processed={processed} onSelectIssue={onSelectIssue} />
           ) : (
-            <DocumentPage issues={issues} issue={issue} onSelectIssue={onSelectIssue} showRedline={documentView === "redline"} plain={documentView === "original"} zoom={zoom} />
+            <DocumentPage issues={issues} issue={issue} onSelectIssue={onSelectIssue} variant={documentView} zoom={zoom} />
           )}
         </section>
         <IssuePanel
@@ -1665,9 +1668,34 @@ function Workspace({
 
 const docSeverityTone = { "高": "high", "中": "medium", "低": "low" };
 
-// Wrap every issue.evidence occurrence (across run boundaries) with a clickable
+// In the working copy, resolved issues no longer carry their evidence as
+// plain text: accepted/edited clauses show the recommendation inside <ins>,
+// so the mark target has to follow the issue status.
+function markTextFor(issue, variant) {
+  if (variant === "working" && ["已采纳", "已编辑"].includes(issue.status)) {
+    return issue.recommendation;
+  }
+  return issue.evidence;
+}
+
+function anchorMetaFor(issue, variant) {
+  if (variant === "working") {
+    if (["已采纳", "已编辑"].includes(issue.status)) {
+      return { tone: "resolved", label: `${issue.id} · ${issue.status}` };
+    }
+    if (issue.status === "已驳回") {
+      return { tone: "rejected", label: `${issue.id} · 已驳回` };
+    }
+  }
+  return {
+    tone: docSeverityTone[issue.severity] || "low",
+    label: `${issue.id} · ${issue.severity}风险`,
+  };
+}
+
+// Wrap every issue's mark target (across run boundaries) with a clickable
 // mark + a leading anchor label, mirroring the old static .hf-clause-highlight.
-function applyDocAnnotations(container, issues) {
+function applyDocAnnotations(container, issues, variant) {
   new Mark(container).unmark();
   container
     .querySelectorAll(".hf-doc-anchor, .hf-doc-redline")
@@ -1675,7 +1703,7 @@ function applyDocAnnotations(container, issues) {
 
   issues.forEach((issue) => {
     let firstMark = null;
-    new Mark(container).mark(issue.evidence, {
+    new Mark(container).mark(markTextFor(issue, variant), {
       acrossElements: true,
       separateWordSearch: false,
       accuracy: "partially",
@@ -1694,13 +1722,12 @@ function applyDocAnnotations(container, issues) {
       },
     });
     if (firstMark) {
+      const meta = anchorMetaFor(issue, variant);
       const anchor = document.createElement("span");
-      anchor.className = `hf-doc-anchor hf-doc-anchor-${
-        docSeverityTone[issue.severity] || "low"
-      }`;
+      anchor.className = `hf-doc-anchor hf-doc-anchor-${meta.tone}`;
       anchor.setAttribute("data-issue-id", issue.id);
       anchor.setAttribute("data-severity", issue.severity);
-      anchor.textContent = `${issue.id} · ${issue.severity}风险`;
+      anchor.textContent = meta.label;
       firstMark.parentNode.insertBefore(anchor, firstMark);
     }
   });
@@ -1748,40 +1775,72 @@ function syncDocActive(container, activeId, showRedline, issues, skipScroll = fa
   }
 }
 
-function DocumentPage({ issues, issue, onSelectIssue, showRedline, plain, zoom }) {
+function DocumentPage({ issues, issue, onSelectIssue, variant, zoom }) {
   const scrollRef = useRef(null);
   const readyRef = useRef(false);
+  const renderedVariantRef = useRef(null);
   const suppressScrollRef = useRef(false);
   const activeId = issue?.id;
+  const showRedline = variant === "redline";
+  const plain = variant === "original";
 
-  // Render the real .docx once via docx-preview, then lay down annotations.
+  // 原文 / 红线 share the static sample docx; 处理结果 (working) is rebuilt
+  // from live issue state so 采纳/编辑/驳回 are immediately visible.
   useEffect(() => {
     const container = scrollRef.current;
     if (!container) return;
+    // Skip redundant re-renders: the static doc doesn't depend on issue
+    // state, so resolving an issue while in 原文/红线 must not flash it.
+    const needsRender =
+      renderedVariantRef.current === null ||
+      variant === "working" ||
+      renderedVariantRef.current === "working";
+    if (!needsRender) return;
+
     let cancelled = false;
     readyRef.current = false;
-    container.innerHTML = "";
+    const scrollTop = container.scrollTop;
+    // The current content stays on screen until the new render completes —
+    // no flash, and an in-flight renderAsync from a previous effect run can
+    // never interleave with this one (each renders into its own staging
+    // node; only the latest swaps its nodes into the visible container).
 
-    fetch(`${import.meta.env.BASE_URL}samples/saas-contract.docx`)
-      .then((res) => res.arrayBuffer())
-      .then((buf) =>
-        renderAsync(buf, container, null, {
+    const source =
+      variant === "working"
+        ? packVariant("working", issues).then((blob) => blob.arrayBuffer())
+        : fetch(`${import.meta.env.BASE_URL}samples/saas-contract.docx`).then((res) =>
+            res.arrayBuffer(),
+          );
+
+    source
+      .then((buf) => {
+        if (cancelled) return null;
+        const staging = document.createElement("div");
+        return renderAsync(buf, staging, null, {
           className: "docx",
           inWrapper: true,
           ignoreFonts: false,
           breakPages: true,
           experimental: true,
           useBase64URL: true,
-        }),
-      )
-      .then(() => {
-        if (cancelled) return;
-        applyDocAnnotations(container, issues);
+          renderChanges: true, // w:del is dropped unless this is set
+        }).then(() => staging);
+      })
+      .then((staging) => {
+        if (cancelled || !staging) return;
+        container.innerHTML = "";
+        container.append(...staging.childNodes);
+        renderedVariantRef.current = variant;
+        applyDocAnnotations(container, issues, variant);
         readyRef.current = true;
-        syncDocActive(container, activeId, showRedline, issues);
+        // A rebuild triggered by 采纳/驳回 must not yank the viewport back
+        // to the active clause — sync without scrolling, then restore.
+        syncDocActive(container, activeId, showRedline, issues, true);
+        container.scrollTop = scrollTop;
       })
       .catch((err) => {
         if (cancelled) return;
+        renderedVariantRef.current = null; // force a retry on the next pass
         container.innerHTML = "";
         const note = document.createElement("div");
         note.className = "hf-doc-error";
@@ -1795,7 +1854,7 @@ function DocumentPage({ issues, issue, onSelectIssue, showRedline, plain, zoom }
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [variant, issues]);
 
   // Re-sync active highlight / redline bubble when selection or view changes.
   useEffect(() => {
@@ -2075,6 +2134,7 @@ function ExportModal({
               ["comments", "带批注 Word", "未写入的建议与协作问题"],
               ["summary", "审查意见摘要", "风险、业务影响和下一步"],
               ["issues", "完整问题清单", "证据、状态、owner 与置信度"],
+              ["trace", "Execution Trace", "AI 处理与人工确认链路"],
             ].map(([key, label, help]) => (
               <label key={key}>
                 <button
@@ -2129,13 +2189,17 @@ export function DesignScreens() {
   const [issues, setIssues] = useState(() => {
     try {
       const stored = JSON.parse(localStorage.getItem("alloomi-contract-review") || "null");
-      if (!Array.isArray(stored)) return issueSeed;
-      return issueSeed.map((issue) => ({
-        ...issue,
-        ...(stored.find((item) => item.id === issue.id) || {}),
-      }));
+      if (!Array.isArray(stored)) return seedIssues(issueSeed);
+      // Older snapshots predate the history trail — seedIssues backfills the
+      // initial AI proposal event without touching existing history.
+      return seedIssues(
+        issueSeed.map((issue) => ({
+          ...issue,
+          ...(stored.find((item) => item.id === issue.id) || {}),
+        })),
+      );
     } catch {
-      return issueSeed;
+      return seedIssues(issueSeed);
     }
   });
   const [context, setContext] = useState({
@@ -2167,6 +2231,7 @@ export function DesignScreens() {
     comments: true,
     summary: true,
     issues: true,
+    trace: true,
   });
   const fileInputRef = useRef(null);
 
@@ -2235,11 +2300,27 @@ export function DesignScreens() {
     if (documentView === "summary") setDocumentView("redline");
   };
 
+  // Every resolve goes through the issue state machine so the decision is
+  // recorded in issue.history (the Execution Trace data source).
+  const STATUS_ACTIONS = {
+    已采纳: "accept",
+    已编辑: "editAccept",
+    已驳回: "reject",
+    待处理: "reopen",
+    协作中: "requestCollaboration",
+  };
+
   const updateIssue = (status, recommendation) => {
+    const action = STATUS_ACTIONS[status];
+    if (!action) return; // unknown status — refuse to corrupt the audit trail
+    if (action === "editAccept" && !(recommendation && recommendation.trim())) {
+      notify("建议文本不能为空");
+      return; // stay in editing mode, keep the audit trail intact
+    }
     setIssues((current) =>
       current.map((issue, index) =>
         index === selectedIssue
-          ? { ...issue, status, ...(recommendation ? { recommendation } : {}) }
+          ? applyIssueAction(issue, action, recommendation ? { text: recommendation } : {})
           : issue,
       ),
     );

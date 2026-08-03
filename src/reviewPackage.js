@@ -1,5 +1,5 @@
 // Builds the real Review Package deliverables for the ExportModal.
-// All four documents are generated in the browser with the `docx` library,
+// All five documents are generated in the browser with the `docx` library,
 // from the shared contract structure (contractDocument.js) plus the live
 // issue state, then downloaded directly or zipped when several are selected.
 import {
@@ -7,10 +7,8 @@ import {
   CommentRangeEnd,
   CommentRangeStart,
   CommentReference,
-  DeletedTextRun,
   Document,
   HeadingLevel,
-  InsertedTextRun,
   Packer,
   Paragraph,
   Table,
@@ -21,10 +19,12 @@ import {
 } from "docx";
 import JSZip from "jszip";
 import {
-  contractParagraphs,
-  indexById,
-  segmentText,
-} from "./contractDocument.js";
+  buildTraceDoc,
+  buildWorkingDoc,
+  contractDoc,
+  plainRun,
+} from "./contractVersions.js";
+import { ACCEPTED_STATUSES, OPEN_STATUSES } from "./issueActions.js";
 
 const SERIF = "宋体";
 const SANS = "黑体";
@@ -32,108 +32,12 @@ const SANS = "黑体";
 const PACKAGE_BASENAME = "云途科技_SaaS服务采购合同_Review_Package_V3";
 const OWNER_PLACEHOLDER = "法务 Owner"; // issue data model has no owner field yet
 
-const ACCEPTED_STATUSES = ["已采纳", "已编辑"];
-const OPEN_STATUSES = ["待处理", "协作中"];
-
 const SEVERITY_ORDER = { 高: 0, 中: 1, 低: 2 };
-
-// ---- shared contract paragraph renderers (mirror generate-sample-docx.mjs) ----
-
-function renderContractParagraph(paragraph, issuesById, decorateSegment) {
-  if (paragraph.type === "title") {
-    return new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 240 },
-      children: [
-        new TextRun({ text: paragraph.text, bold: true, size: 40, font: SANS }),
-      ],
-    });
-  }
-  if (paragraph.type === "lead") {
-    return new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 360 },
-      children: [
-        new TextRun({ text: paragraph.text, size: 22, font: SERIF, color: "5F6D80" }),
-      ],
-    });
-  }
-  if (paragraph.type === "section") {
-    return new Paragraph({
-      spacing: { before: 280, after: 120 },
-      children: [
-        new TextRun({ text: paragraph.text, bold: true, size: 28, font: SANS }),
-      ],
-    });
-  }
-  return new Paragraph({
-    spacing: { after: 120 },
-    indent: { firstLine: 480 },
-    children: paragraph.segments.flatMap((segment) =>
-      decorateSegment(segment, issuesById[segment.issueId], issuesById),
-    ),
-  });
-}
-
-function plainRun(segment, issuesById) {
-  return new TextRun({
-    text: segmentText(segment, issuesById),
-    size: 24,
-    font: SERIF,
-  });
-}
-
-function contractDoc({ issues, decorateSegment, comments, title }) {
-  const issuesById = indexById(issues);
-  return new Document({
-    creator: "Alloomi AI Paralegal",
-    title,
-    styles: { default: { document: { run: { font: SERIF, size: 24 } } } },
-    ...(comments ? { comments: { children: comments } } : {}),
-    sections: [
-      {
-        properties: {},
-        children: contractParagraphs.map((paragraph) =>
-          renderContractParagraph(paragraph, issuesById, decorateSegment),
-        ),
-      },
-    ],
-  });
-}
 
 // ---- 修订版 Word: real tracked changes (w:ins / w:del) for accepted issues ----
 
 export function buildRedlineDoc(issues) {
-  let changeId = 1;
-  return contractDoc({
-    issues,
-    title: "SaaS 服务采购合同 修订版 V3",
-    decorateSegment: (segment, issue, issuesById) => {
-      if (!segment.issueId || !issue || !ACCEPTED_STATUSES.includes(issue.status)) {
-        return [plainRun(segment, issuesById)];
-      }
-      const author = issue.status === "已编辑" ? OWNER_PLACEHOLDER : "Alloomi AI";
-      const date = new Date().toISOString();
-      return [
-        new DeletedTextRun({
-          id: changeId++,
-          author,
-          date,
-          text: issue.evidence,
-          size: 24,
-          font: SERIF,
-        }),
-        new InsertedTextRun({
-          id: changeId++,
-          author,
-          date,
-          text: issue.recommendation,
-          size: 24,
-          font: SERIF,
-        }),
-      ];
-    },
-  });
+  return buildWorkingDoc(issues);
 }
 
 // ---- 带批注 Word: Word comments anchored at clauses with open issues ----
@@ -358,6 +262,7 @@ const BUILDERS = {
   comments: { name: "云途科技_SaaS服务采购合同_带批注_V3.docx", build: buildCommentsDoc },
   summary: { name: "云途科技_SaaS服务采购合同_审查意见摘要_V3.docx", build: buildSummaryDoc },
   issues: { name: "云途科技_SaaS服务采购合同_完整问题清单_V3.docx", build: buildIssuesDoc },
+  trace: { name: "云途科技_SaaS服务采购合同_Execution_Trace_V3.docx", build: buildTraceDoc },
 };
 
 function download(blob, filename) {
@@ -369,7 +274,7 @@ function download(blob, filename) {
   URL.revokeObjectURL(url);
 }
 
-// options: { redline, comments, summary, issues } — keys of BUILDERS.
+// options: { redline, comments, summary, issues, trace } — keys of BUILDERS.
 // Returns the number of files generated.
 export async function generateReviewPackage(issues, options) {
   const selected = Object.keys(BUILDERS).filter((key) => options[key]);
