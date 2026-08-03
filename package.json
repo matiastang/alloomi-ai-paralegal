@@ -13,6 +13,7 @@
     "@vitejs/plugin-react": "5.0.4",
     "docx": "^9.7.1",
     "docx-preview": "^0.4.0",
+    "docxodus": "9.0.0",
     "jszip": "^3.10.1",
     "mark.js": "^8.11.1",
     "react": "19.2.0",

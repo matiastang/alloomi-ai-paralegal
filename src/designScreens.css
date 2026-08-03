@@ -1171,6 +1171,71 @@
   overflow-y: auto;
   scroll-behavior: smooth;
 }
+
+/* ===== Docxodus 可编辑工作副本（处理结果） ===== */
+.hf-docxodus-wrap {
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: #f4f6f9;
+}
+.hf-docxodus-modebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid #dfe5ed;
+  background: #ffffff;
+  font-family: Inter, "PingFang SC", sans-serif;
+}
+.hf-docxodus-modebar button {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid #dfe5ec;
+  border-radius: 7px;
+  background: #f4f6f9;
+  color: #5f6d80;
+  font-size: 12px;
+  cursor: pointer;
+}
+.hf-docxodus-modebar button.active {
+  border-color: #2468f2;
+  background: #eaf1fe;
+  color: #2468f2;
+  font-weight: 600;
+}
+.hf-docxodus-modebar-hint {
+  margin-left: auto;
+  color: #8793a4;
+  font-size: 11px;
+}
+.hf-docxodus-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.hf-docxodus-host {
+  min-height: 0;
+  padding: 24px 16px 60px;
+  font-family: "Noto Serif SC", "Songti SC", "宋体", serif;
+}
+.hf-docxodus-redline {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #f4f6f9;
+}
+/* Editable blocks get a subtle affordance on hover/focus. */
+.hf-docxodus-host [data-anchor][contenteditable="true"]:hover {
+  outline: 1px dashed #c3d2ea;
+  outline-offset: 2px;
+}
+.hf-docxodus-host [data-anchor][contenteditable="true"]:focus {
+  outline: 1px solid #2468f2;
+  outline-offset: 2px;
+}
 .hf-document-docx .docx-wrapper {
   background: #f4f6f9;
   padding: 24px 0;
@@ -1313,6 +1378,13 @@
   text-align: center;
   color: #b4263a;
   font-family: Inter, "PingFang SC", sans-serif;}
+
+.hf-doc-loading {
+  padding: 40px;
+  text-align: center;
+  color: #8793a4;
+  font-family: Inter, "PingFang SC", sans-serif;
+}
 
 .hf-issue-panel {
   min-width: 0;
