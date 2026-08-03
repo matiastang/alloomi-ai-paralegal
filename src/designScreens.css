@@ -1159,6 +1159,137 @@
   text-align: center;
 }
 
+/* ===== docx-preview 真实渲染区（spike） ===== */
+.hf-document-docx {
+  --document-zoom: 0.92;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+}
+.hf-document-docx .docx-wrapper {
+  background: #f4f6f9;
+  padding: 24px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-family: "Noto Serif SC", "Songti SC", "宋体", serif;
+  zoom: var(--document-zoom, 0.92);
+}
+.hf-document-docx .docx-wrapper > section.docx {
+  background: #ffffff;
+  box-shadow: 0 10px 28px rgba(43, 61, 91, 0.1);
+  margin-bottom: 18px;
+  color: #37475f;
+}
+
+/* 标注 mark（按风险等级着色，可点击） */
+.hf-document-docx .hf-doc-mark {
+  cursor: pointer;
+  border-radius: 2px;
+  padding: 0 1px;
+  background: rgba(232, 77, 85, 0.16);
+  border-bottom: 2px solid rgba(232, 77, 85, 0.55);
+  transition: background 0.15s;
+}
+.hf-document-docx .hf-doc-mark[data-severity="中"] {
+  background: rgba(231, 154, 49, 0.16);
+  border-bottom-color: rgba(231, 154, 49, 0.6);
+}
+.hf-document-docx .hf-doc-mark[data-severity="低"] {
+  background: rgba(46, 104, 160, 0.14);
+  border-bottom-color: rgba(46, 104, 160, 0.55);
+}
+.hf-document-docx .hf-doc-mark:hover {
+  background: rgba(232, 77, 85, 0.28);
+}
+.hf-document-docx .hf-doc-mark.hf-doc-active {
+  background: rgba(232, 77, 85, 0.32);
+  box-shadow: 0 0 0 2px rgba(232, 77, 85, 0.4);
+}
+.hf-document-docx .hf-doc-mark[data-severity="中"].hf-doc-active {
+  background: rgba(231, 154, 49, 0.32);
+  box-shadow: 0 0 0 2px rgba(231, 154, 49, 0.4);
+}
+.hf-document-docx .hf-doc-mark[data-severity="低"].hf-doc-active {
+  background: rgba(46, 104, 160, 0.28);
+  box-shadow: 0 0 0 2px rgba(46, 104, 160, 0.4);
+}
+
+/* anchor 小标签（还原 .hf-clause-anchor） */
+.hf-document-docx .hf-doc-anchor {
+  display: inline-block;
+  margin: 0 4px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-family: Inter, "PingFang SC", sans-serif;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 16px;
+  vertical-align: 1px;
+  cursor: pointer;
+  background: #ffe7e7;
+  color: #cf3e47;
+}
+.hf-document-docx .hf-doc-anchor-medium {
+  background: #fff0d6;
+  color: #a96912;
+}
+.hf-document-docx .hf-doc-anchor-low {
+  background: #e7eefb;
+  color: #2e6ea0;
+}
+.hf-document-docx .hf-doc-anchor.hf-doc-active {
+  box-shadow: 0 0 0 2px rgba(232, 77, 85, 0.35);
+}
+
+/* 红线建议气泡（还原 .hf-redline-block） */
+.hf-document-docx .hf-doc-redline {
+  margin: 8px 0 10px;
+  padding: 8px 12px;
+  border: 1px solid #b9d7bf;
+  border-left: 3px solid #4ea863;
+  border-radius: 5px;
+  background: #f1faf3;
+  color: #376b42;
+}
+.hf-document-docx .hf-doc-redline-label {
+  display: inline-block;
+  margin-bottom: 3px;
+  font-family: Inter, "PingFang SC", sans-serif;
+  font-size: 9px;
+  font-weight: 700;
+  color: #468c55;
+}
+.hf-document-docx .hf-doc-redline p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+/* 原文纯净模式：隐藏标注高亮与 anchor，呈现干净原文（标记 DOM 保留以便联动） */
+.hf-document-docx.hf-doc-plain .hf-doc-mark,
+.hf-document-docx.hf-doc-plain .hf-doc-mark.hf-doc-active {
+  background: transparent !important;
+  border-bottom: 0 !important;
+  box-shadow: none !important;
+  cursor: text;
+  padding: 0;
+}
+.hf-document-docx.hf-doc-plain .hf-doc-mark:hover {
+  background: transparent !important;
+}
+.hf-document-docx.hf-doc-plain .hf-doc-anchor {
+  display: none;
+}
+
+.hf-doc-error {
+  padding: 40px;
+  text-align: center;
+  color: #b4263a;
+  font-family: Inter, "PingFang SC", sans-serif;
+}
+
 .hf-issue-panel {
   min-width: 0;
   min-height: 0;

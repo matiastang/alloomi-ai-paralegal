@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { renderAsync } from "docx-preview";
+import Mark from "mark.js";
 import "./designScreens.css";
 
 const requestedScreen =
@@ -1622,7 +1624,7 @@ function Workspace({
           ) : documentView === "summary" ? (
             <ReviewSummary issues={issues} processed={processed} onSelectIssue={onSelectIssue} />
           ) : (
-            <DocumentPage issue={issue} showRedline={documentView === "redline"} zoom={zoom} />
+            <DocumentPage issues={issues} issue={issue} onSelectIssue={onSelectIssue} showRedline={documentView === "redline"} plain={documentView === "original"} zoom={zoom} />
           )}
         </section>
         <IssuePanel
@@ -1645,35 +1647,204 @@ function Workspace({
   );
 }
 
-function DocumentPage({ issue, showRedline, zoom }) {
+const docSeverityTone = { "高": "high", "中": "medium", "低": "low" };
+
+// Wrap every issue.evidence occurrence (across run boundaries) with a clickable
+// mark + a leading anchor label, mirroring the old static .hf-clause-highlight.
+function applyDocAnnotations(container, issues) {
+  new Mark(container).unmark();
+  container
+    .querySelectorAll(".hf-doc-anchor, .hf-doc-redline")
+    .forEach((node) => node.remove());
+
+  issues.forEach((issue) => {
+    let firstMark = null;
+    new Mark(container).mark(issue.evidence, {
+      acrossElements: true,
+      separateWordSearch: false,
+      accuracy: "partially",
+      diacritics: false,
+      className: "hf-doc-mark",
+      each: (el) => {
+        el.setAttribute("data-issue-id", issue.id);
+        el.setAttribute("data-severity", issue.severity);
+        el.setAttribute("role", "button");
+        el.setAttribute("tabindex", "0");
+        el.setAttribute(
+          "aria-label",
+          `${issue.id} ${issue.severity}风险：${issue.title}`,
+        );
+        if (!firstMark) firstMark = el;
+      },
+    });
+    if (firstMark) {
+      const anchor = document.createElement("span");
+      anchor.className = `hf-doc-anchor hf-doc-anchor-${
+        docSeverityTone[issue.severity] || "low"
+      }`;
+      anchor.setAttribute("data-issue-id", issue.id);
+      anchor.setAttribute("data-severity", issue.severity);
+      anchor.textContent = `${issue.id} · ${issue.severity}风险`;
+      firstMark.parentNode.insertBefore(anchor, firstMark);
+    }
+  });
+}
+
+// Toggle the active highlight, scroll it into view, and (in redline mode) attach
+// the AI recommendation bubble after the active clause.
+function syncDocActive(container, activeId, showRedline, issues, skipScroll = false) {
+  container
+    .querySelectorAll(".hf-doc-active")
+    .forEach((node) => node.classList.remove("hf-doc-active"));
+  container
+    .querySelectorAll(".hf-doc-redline")
+    .forEach((node) => node.remove());
+  if (!activeId) return;
+
+  const marks = Array.from(
+    container.querySelectorAll(`.hf-doc-mark[data-issue-id="${activeId}"]`),
+  );
+  const anchors = Array.from(
+    container.querySelectorAll(`.hf-doc-anchor[data-issue-id="${activeId}"]`),
+  );
+  [...marks, ...anchors].forEach((node) =>
+    node.classList.add("hf-doc-active"),
+  );
+
+  const first = marks[0];
+  if (first && !skipScroll) first.scrollIntoView({ behavior: "smooth", block: "center" });
+
+  if (showRedline) {
+    const issue = issues.find((item) => item.id === activeId);
+    const host = first && first.parentNode;
+    if (issue && host && host.parentNode) {
+      const bubble = document.createElement("div");
+      bubble.className = "hf-doc-redline";
+      const label = document.createElement("span");
+      label.className = "hf-doc-redline-label";
+      label.textContent = "AI 建议修改";
+      const body = document.createElement("p");
+      body.textContent = issue.recommendation;
+      bubble.appendChild(label);
+      bubble.appendChild(body);
+      host.parentNode.insertBefore(bubble, host.nextSibling);
+    }
+  }
+}
+
+function DocumentPage({ issues, issue, onSelectIssue, showRedline, plain, zoom }) {
+  const scrollRef = useRef(null);
+  const readyRef = useRef(false);
+  const suppressScrollRef = useRef(false);
+  const activeId = issue?.id;
+
+  // Render the real .docx once via docx-preview, then lay down annotations.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return;
+    let cancelled = false;
+    readyRef.current = false;
+    container.innerHTML = "";
+
+    fetch(`${import.meta.env.BASE_URL}samples/saas-contract.docx`)
+      .then((res) => res.arrayBuffer())
+      .then((buf) =>
+        renderAsync(buf, container, null, {
+          className: "docx",
+          inWrapper: true,
+          ignoreFonts: false,
+          breakPages: true,
+          experimental: true,
+          useBase64URL: true,
+        }),
+      )
+      .then(() => {
+        if (cancelled) return;
+        applyDocAnnotations(container, issues);
+        readyRef.current = true;
+        syncDocActive(container, activeId, showRedline, issues);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        container.innerHTML = "";
+        const note = document.createElement("div");
+        note.className = "hf-doc-error";
+        note.textContent = `合同文档加载失败：${
+          err && err.message ? err.message : err
+        }`;
+        container.appendChild(note);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-sync active highlight / redline bubble when selection or view changes.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (container && readyRef.current) {
+      const skip = suppressScrollRef.current;
+      syncDocActive(container, activeId, showRedline, issues, skip);
+      if (skip) suppressScrollRef.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, showRedline, issues]);
+
+  // Scroll spy: keep the left outline / issue list in sync with the clause
+  // currently in view. The suppress flag breaks the loop (scroll -> select ->
+  // syncDocActive -> scrollIntoView -> scroll).
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return;
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (!readyRef.current) return;
+        const threshold =
+          container.getBoundingClientRect().top + container.clientHeight * 0.3;
+        let currentId = null;
+        container
+          .querySelectorAll(".hf-doc-mark[data-issue-id]")
+          .forEach((el) => {
+            if (el.getBoundingClientRect().top <= threshold) {
+              currentId = el.getAttribute("data-issue-id");
+            }
+          });
+        if (currentId && currentId !== activeId) {
+          const index = issues.findIndex((item) => item.id === currentId);
+          if (index >= 0) {
+            suppressScrollRef.current = true;
+            onSelectIssue?.(index);
+          }
+        }
+      });
+    };
+    container.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      container.removeEventListener("scroll", onScroll);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, issues, onSelectIssue]);
+
+  const handleClick = (event) => {
+    const target = event.target.closest("[data-issue-id]");
+    if (!target) return;
+    const id = target.getAttribute("data-issue-id");
+    const index = issues.findIndex((item) => item.id === id);
+    if (index >= 0) onSelectIssue?.(index);
+  };
+
   return (
-    <div className="hf-document-scroll">
-      <article className="hf-document-page" style={{ "--document-zoom": zoom / 100 }}>
-        <div className="hf-document-meta">SaaS 服务采购合同</div>
-        <h1>软件即服务采购与使用协议</h1>
-        <p className="hf-doc-lead">本协议由云途科技有限公司（“甲方”）与启明云服务有限公司（“乙方”）于 2026 年 7 月 25 日签订。</p>
-        <h2>{issue.clause.match(/\d+/)?.[0] || "8"}. {issue.section}</h2>
-        <p>本节约定双方在{issue.section}事项下的权利、义务、处理标准与补救机制。</p>
-        <div className="hf-clause-highlight">
-          <span className="hf-clause-anchor">{issue.id} · {issue.severity}风险</span>
-          <p>{issue.evidence}</p>
-          {showRedline && (
-            <div className="hf-redline-block">
-              <span className="hf-change-label">AI 建议新增</span>
-              <p>{issue.recommendation}</p>
-            </div>
-          )}
-        </div>
-        <p><strong>8.3</strong> 本条款不限制或排除任何一方因其重大过失、故意不当行为或违反数据保护法律应承担的责任。</p>
-        <h2>9. 数据安全与合规</h2>
-        <p><strong>9.1</strong> 乙方应采取与行业标准相符的技术与组织措施，保护甲方数据免受未经授权的访问、使用或披露。</p>
-        <div className="hf-clause-medium">
-          <span className="hf-clause-anchor">ISS-002 · 高风险</span>
-          <p><strong>9.2</strong> 如发生可能影响甲方数据安全的事件，乙方应在发现事件后十（10）个工作日内向甲方发出书面通知。</p>
-        </div>
-        <p className="hf-page-number">7</p>
-      </article>
-    </div>
+    <div
+      className={`hf-document-scroll hf-document-docx${plain ? " hf-doc-plain" : ""}`}
+      ref={scrollRef}
+      onClick={handleClick}
+      style={{ "--document-zoom": zoom / 100 }}
+    />
   );
 }
 
