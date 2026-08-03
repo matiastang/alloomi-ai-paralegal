@@ -3,7 +3,15 @@ import { renderAsync } from "docx-preview";
 import Mark from "mark.js";
 import { generateReviewPackage } from "./reviewPackage.js";
 import { packVariant } from "./contractVersions.js";
-import { applyIssueAction, seedIssues } from "./issueActions.js";
+import { applyIssueAction, seedIssues, HUMAN_ACTOR } from "./issueActions.js";
+import { SuperDocEditor } from "./SuperDocEditor.jsx";
+import {
+  getWorkingCopyBlob,
+  isWorkingCopyDirty,
+  markWorkingCopyDirty,
+  resetWorkingCopy,
+  setWorkingCopyBlob,
+} from "./workingCopy.js";
 import "./designScreens.css";
 
 const requestedScreen =
@@ -1643,7 +1651,7 @@ function Workspace({
           ) : documentView === "summary" ? (
             <ReviewSummary issues={issues} processed={processed} onSelectIssue={onSelectIssue} />
           ) : (
-            <DocumentPage issues={issues} issue={issue} onSelectIssue={onSelectIssue} variant={documentView} zoom={zoom} />
+            <DocumentPage issues={issues} issue={issue} onSelectIssue={onSelectIssue} variant={documentView} zoom={zoom} onNotify={onNotify} />
           )}
         </section>
         <IssuePanel
@@ -1775,7 +1783,7 @@ function syncDocActive(container, activeId, showRedline, issues, skipScroll = fa
   }
 }
 
-function DocumentPage({ issues, issue, onSelectIssue, variant, zoom }) {
+function StaticDocumentPage({ issues, issue, onSelectIssue, variant, zoom }) {
   const scrollRef = useRef(null);
   const readyRef = useRef(false);
   const renderedVariantRef = useRef(null);
@@ -1784,17 +1792,14 @@ function DocumentPage({ issues, issue, onSelectIssue, variant, zoom }) {
   const showRedline = variant === "redline";
   const plain = variant === "original";
 
-  // 原文 / 红线 share the static sample docx; 处理结果 (working) is rebuilt
-  // from live issue state so 采纳/编辑/驳回 are immediately visible.
+  // 原文 / 红线 share the static sample docx (read-only review surfaces);
+  // 处理结果 lives in WorkingEditorPage as an editable SuperDoc editor.
   useEffect(() => {
     const container = scrollRef.current;
     if (!container) return;
     // Skip redundant re-renders: the static doc doesn't depend on issue
     // state, so resolving an issue while in 原文/红线 must not flash it.
-    const needsRender =
-      renderedVariantRef.current === null ||
-      variant === "working" ||
-      renderedVariantRef.current === "working";
+    const needsRender = renderedVariantRef.current === null;
     if (!needsRender) return;
 
     let cancelled = false;
@@ -1805,12 +1810,9 @@ function DocumentPage({ issues, issue, onSelectIssue, variant, zoom }) {
     // never interleave with this one (each renders into its own staging
     // node; only the latest swaps its nodes into the visible container).
 
-    const source =
-      variant === "working"
-        ? packVariant("working", issues).then((blob) => blob.arrayBuffer())
-        : fetch(`${import.meta.env.BASE_URL}samples/saas-contract.docx`).then((res) =>
-            res.arrayBuffer(),
-          );
+    const source = fetch(`${import.meta.env.BASE_URL}samples/saas-contract.docx`).then((res) =>
+      res.arrayBuffer(),
+    );
 
     source
       .then((buf) => {
@@ -1921,6 +1923,93 @@ function DocumentPage({ issues, issue, onSelectIssue, variant, zoom }) {
       style={{ "--document-zoom": zoom / 100 }}
     />
   );
+}
+
+const WORKING_EDITOR_USER = { name: HUMAN_ACTOR, email: "legal@alloomi.local" };
+
+// 处理结果: the working copy as a real docx editor (SuperDoc, suggesting
+// mode — every direct edit becomes a tracked change authored by the legal
+// owner, so the export stays a proper redline).
+//
+// Data flow:
+//   issue action → packVariant("working") rebuild → replaceFile in place
+//   direct edit → debounced export → workingCopy store → review package
+// A rebuild discards unsaved direct edits (the model knows nothing about
+// them), so the user is notified when that happens.
+function WorkingEditorPage({ issues, zoom, onNotify }) {
+  const [blob, setBlob] = useState(null);
+  const exportTimerRef = useRef(0);
+
+  // Rebuild only when issue decisions change, not on unrelated re-renders.
+  const issuesSignature = issues
+    .map((item) => `${item.id}:${item.status}:${item.recommendation}`)
+    .join("|");
+
+  useEffect(() => {
+    let cancelled = false;
+    packVariant("working", issues).then((next) => {
+      if (cancelled) return;
+      const hadDirectEdits = isWorkingCopyDirty();
+      setBlob(next);
+      resetWorkingCopy(next);
+      if (hadDirectEdits) {
+        onNotify?.("工作副本已按最新审阅决定重建，此前的直接编辑被覆盖");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [issuesSignature]);
+
+  // Debounce-export the live editor so the review package ships what the
+  // user actually sees (direct edits included, as tracked changes).
+  const scheduleWorkingCopyExport = (superdoc) => {
+    markWorkingCopyDirty();
+    window.clearTimeout(exportTimerRef.current);
+    exportTimerRef.current = window.setTimeout(() => {
+      superdoc
+        .export({ triggerDownload: false })
+        .then((exported) => setWorkingCopyBlob(exported))
+        .catch((error) => console.error("工作副本导出失败", error));
+    }, 800);
+  };
+
+  useEffect(() => () => window.clearTimeout(exportTimerRef.current), []);
+
+  if (!blob) {
+    return (
+      <div className="hf-document-scroll hf-document-docx">
+        <div className="hf-doc-loading">正在生成工作副本…</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="hf-document-scroll hf-superdoc-wrap">
+      <SuperDocEditor
+        file={blob}
+        documentMode="suggesting"
+        user={WORKING_EDITOR_USER}
+        zoom={zoom}
+        onUserEdit={scheduleWorkingCopyExport}
+        className="hf-superdoc-host"
+      />
+    </div>
+  );
+}
+
+function DocumentPage(props) {
+  if (props.variant === "working") {
+    return (
+      <WorkingEditorPage
+        issues={props.issues}
+        zoom={props.zoom}
+        onNotify={props.onNotify}
+      />
+    );
+  }
+  return <StaticDocumentPage {...props} />;
 }
 
 function ReviewSummary({ issues, processed, onSelectIssue }) {
@@ -2350,7 +2439,12 @@ export function DesignScreens() {
     setGenerating(true);
     setGenerated(false);
     try {
-      const fileCount = await generateReviewPackage(issues, exportOptions);
+      // Ship the live SuperDoc working copy (with any direct edits) as the
+      // 修订版 file when the user has opened the working view this session.
+      const workingCopy = getWorkingCopyBlob();
+      const fileCount = await generateReviewPackage(issues, exportOptions, {
+        ...(workingCopy ? { redline: workingCopy } : {}),
+      });
       setGenerated(true);
       notify(
         fileCount > 1

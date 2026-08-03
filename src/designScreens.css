@@ -1171,6 +1171,23 @@
   overflow-y: auto;
   scroll-behavior: smooth;
 }
+
+/* ===== SuperDoc 可编辑工作副本（处理结果） ===== */
+.hf-superdoc-wrap {
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.hf-superdoc-host {
+  flex: 1;
+  min-height: 0;
+}
+.hf-superdoc-host .superdoc--contained {
+  background: #f4f6f9;
+  font-family: "Noto Serif SC", "Songti SC", "宋体", serif;
+}
 .hf-document-docx .docx-wrapper {
   background: #f4f6f9;
   padding: 24px 0;
@@ -1313,6 +1330,13 @@
   text-align: center;
   color: #b4263a;
   font-family: Inter, "PingFang SC", sans-serif;}
+
+.hf-doc-loading {
+  padding: 40px;
+  text-align: center;
+  color: #8793a4;
+  font-family: Inter, "PingFang SC", sans-serif;
+}
 
 .hf-issue-panel {
   min-width: 0;

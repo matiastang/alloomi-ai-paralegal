@@ -275,14 +275,16 @@ function download(blob, filename) {
 }
 
 // options: { redline, comments, summary, issues, trace } — keys of BUILDERS.
+// overrides: optional per-key Blob replacements — the 修订版 file ships the
+// live SuperDoc working copy (direct edits included) when one is available.
 // Returns the number of files generated.
-export async function generateReviewPackage(issues, options) {
+export async function generateReviewPackage(issues, options, overrides = {}) {
   const selected = Object.keys(BUILDERS).filter((key) => options[key]);
   if (selected.length === 0) return 0;
 
   const files = [];
   for (const key of selected) {
-    const blob = await Packer.toBlob(BUILDERS[key].build(issues));
+    const blob = overrides[key] ?? (await Packer.toBlob(BUILDERS[key].build(issues)));
     files.push({ name: BUILDERS[key].name, blob });
   }
 
