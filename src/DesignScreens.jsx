@@ -6,7 +6,12 @@ import { packVariant } from "./contractVersions.js";
 import { applyIssueAction, seedIssues, HUMAN_ACTOR } from "./issueActions.js";
 import { DocxodusEditor } from "./DocxodusEditor.jsx";
 import { loadDocxodusBridge } from "./docxodusBridge.js";
-import { renderRedlineHtml } from "./docxodusRedline.js";
+import {
+  renderRedlineHtml,
+  renderRedlinePaginatedHtml,
+  scopeDocxodusCss,
+} from "./docxodusRedline.js";
+import { paginateHtml } from "docxodus";
 import {
   getWorkingCopyBlob,
   isWorkingCopyDirty,
@@ -1630,7 +1635,9 @@ function Workspace({
             <div className="hf-view-switch">
               <button className={!compare && documentView === "original" ? "active" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("original"); }}>原文</button>
               <button className={!compare && documentView === "redline" ? "active blue" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("redline"); }}>红线</button>
+              <button className={!compare && documentView === "redline2" ? "active blue" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("redline2"); }}>红线2</button>
               <button className={!compare && documentView === "working" ? "active green" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("working"); }}>处理结果</button>
+              <button className={!compare && documentView === "working1" ? "active green" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("working1"); }}>处理结果1</button>
               <button className={compare ? "active violet" : ""} type="button" onClick={onOpenCompare}>版本对比</button>
               <button className={!compare && documentView === "summary" ? "active" : ""} type="button" onClick={() => { onOpenWorkspace(); onDocumentView("summary"); }}>审查摘要</button>
             </div>
@@ -2080,7 +2087,289 @@ function DocumentPage(props) {
       />
     );
   }
+  if (props.variant === "working1") {
+    return (
+      <Working1Page
+        issues={props.issues}
+        issue={props.issue}
+        onSelectIssue={props.onSelectIssue}
+        zoom={props.zoom}
+      />
+    );
+  }
+  if (props.variant === "redline2") {
+    return (
+      <Redline2Page
+        issues={props.issues}
+        issue={props.issue}
+        onSelectIssue={props.onSelectIssue}
+        zoom={props.zoom}
+      />
+    );
+  }
   return <StaticDocumentPage {...props} />;
+}
+
+// 处理结果1: the OLD working-copy implementation, kept for A/B comparison
+// with the Docxodus editor in 处理结果. Read-only docx-preview render of
+// packVariant("working", issues) with tracked changes shown (renderChanges),
+// rebuilt on every issue decision. Annotations use the "working" variant
+// rules (resolved issues mark the recommendation inside <ins>).
+function Working1Page({ issues, issue, onSelectIssue, zoom }) {
+  const scrollRef = useRef(null);
+  const readyRef = useRef(false);
+  const suppressScrollRef = useRef(false);
+  const activeId = issue?.id;
+
+  // Rebuild + re-render on every issue decision so 采纳/编辑/驳回 are
+  // immediately visible — the pre-Docxodus behavior, verbatim.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return undefined;
+
+    let cancelled = false;
+    readyRef.current = false;
+    const scrollTop = container.scrollTop;
+    // The current content stays on screen until the new render completes —
+    // no flash, and an in-flight renderAsync from a previous effect run can
+    // never interleave with this one (each renders into its own staging
+    // node; only the latest swaps its nodes into the visible container).
+
+    packVariant("working", issues)
+      .then((blob) => blob.arrayBuffer())
+      .then((buf) => {
+        if (cancelled) return null;
+        const staging = document.createElement("div");
+        return renderAsync(buf, staging, null, {
+          className: "docx",
+          inWrapper: true,
+          ignoreFonts: false,
+          breakPages: true,
+          experimental: true,
+          useBase64URL: true,
+          renderChanges: true, // w:del is dropped unless this is set
+        }).then(() => staging);
+      })
+      .then((staging) => {
+        if (cancelled || !staging) return;
+        container.innerHTML = "";
+        container.append(...staging.childNodes);
+        applyDocAnnotations(container, issues, "working");
+        readyRef.current = true;
+        // A rebuild triggered by 采纳/驳回 must not yank the viewport back
+        // to the active clause — sync without scrolling, then restore.
+        syncDocActive(container, activeId, false, issues, true);
+        container.scrollTop = scrollTop;
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        container.innerHTML = "";
+        const note = document.createElement("div");
+        note.className = "hf-doc-error";
+        note.textContent = `合同文档加载失败：${
+          err && err.message ? err.message : err
+        }`;
+        container.appendChild(note);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [issues]);
+
+  // Re-sync active highlight when the selection changes.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (container && readyRef.current) {
+      const skip = suppressScrollRef.current;
+      syncDocActive(container, activeId, false, issues, skip);
+      if (skip) suppressScrollRef.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, issues]);
+
+  // Scroll spy — same logic as the other read-only views.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return undefined;
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (!readyRef.current) return;
+        const threshold =
+          container.getBoundingClientRect().top + container.clientHeight * 0.3;
+        let currentId = null;
+        container
+          .querySelectorAll(".hf-doc-mark[data-issue-id]")
+          .forEach((el) => {
+            if (el.getBoundingClientRect().top <= threshold) {
+              currentId = el.getAttribute("data-issue-id");
+            }
+          });
+        if (currentId && currentId !== activeId) {
+          const index = issues.findIndex((item) => item.id === currentId);
+          if (index >= 0) {
+            suppressScrollRef.current = true;
+            onSelectIssue?.(index);
+          }
+        }
+      });
+    };
+    container.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      container.removeEventListener("scroll", onScroll);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, issues, onSelectIssue]);
+
+  const handleClick = (event) => {
+    const target = event.target.closest("[data-issue-id]");
+    if (!target) return;
+    const id = target.getAttribute("data-issue-id");
+    const index = issues.findIndex((item) => item.id === id);
+    if (index >= 0) onSelectIssue?.(index);
+  };
+
+  return (
+    <div
+      className="hf-document-scroll hf-document-docx"
+      ref={scrollRef}
+      onClick={handleClick}
+      style={{ "--document-zoom": zoom / 100 }}
+    />
+  );
+}
+
+// 红线2: same content and interactions as 红线 (static suggestion doc,
+// read-only, clickable marks, scroll spy), but rendered by Docxodus
+// (convertDocxToHtml + pagination) instead of docx-preview — an A/B
+// comparison of the two rendering engines. The annotation layer
+// (mark.js highlights, anchors, AI bubbles) is shared verbatim.
+function Redline2Page({ issues, issue, onSelectIssue, zoom }) {
+  const scrollRef = useRef(null);
+  const readyRef = useRef(false);
+  const suppressScrollRef = useRef(false);
+  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const activeId = issue?.id;
+
+  // Render once — the static suggestion doc doesn't depend on issue state,
+  // mirroring 红线 semantics. The WASM bridge is a singleton, so this is
+  // instant when 处理结果 already loaded it.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return undefined;
+    let cancelled = false;
+
+    Promise.all([
+      fetch(`${import.meta.env.BASE_URL}samples/saas-contract.docx`).then((res) =>
+        res.arrayBuffer(),
+      ),
+      loadDocxodusBridge(),
+    ])
+      .then(([buf, bridge]) => {
+        if (cancelled) return;
+        const html = renderRedlinePaginatedHtml(bridge, new Uint8Array(buf));
+        if (cancelled) return;
+        paginateHtml(scopeDocxodusCss(html, "hf-docx2"), container, { scale: 1 });
+        applyDocAnnotations(container, issues, "redline");
+        readyRef.current = true;
+        // First paint: highlight the active issue without yanking the scroll.
+        syncDocActive(container, activeId, true, issues, true);
+        setLoaded(true);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error("红线2 渲染失败", err);
+        setFailed(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-sync active highlight / redline bubble when the selection changes.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (container && readyRef.current) {
+      const skip = suppressScrollRef.current;
+      syncDocActive(container, activeId, true, issues, skip);
+      if (skip) suppressScrollRef.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, issues]);
+
+  // Scroll spy — same logic as the docx-preview 红线 view.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return undefined;
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (!readyRef.current) return;
+        const threshold =
+          container.getBoundingClientRect().top + container.clientHeight * 0.3;
+        let currentId = null;
+        container
+          .querySelectorAll(".hf-doc-mark[data-issue-id]")
+          .forEach((el) => {
+            if (el.getBoundingClientRect().top <= threshold) {
+              currentId = el.getAttribute("data-issue-id");
+            }
+          });
+        if (currentId && currentId !== activeId) {
+          const index = issues.findIndex((item) => item.id === currentId);
+          if (index >= 0) {
+            suppressScrollRef.current = true;
+            onSelectIssue?.(index);
+          }
+        }
+      });
+    };
+    container.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      container.removeEventListener("scroll", onScroll);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, issues, onSelectIssue]);
+
+  const handleClick = (event) => {
+    const target = event.target.closest("[data-issue-id]");
+    if (!target) return;
+    const id = target.getAttribute("data-issue-id");
+    const index = issues.findIndex((item) => item.id === id);
+    if (index >= 0) onSelectIssue?.(index);
+  };
+
+  if (failed) {
+    return (
+      <div className="hf-document-scroll hf-document-docx">
+        <div className="hf-doc-error">红线2（Docxodus 渲染）加载失败，请查看控制台</div>
+      </div>
+    );
+  }
+
+  // The loading note is a sibling — paginateHtml rewrites the scroll
+  // container's innerHTML outside React, so the container itself must
+  // stay childless from React's point of view.
+  return (
+    <div className="hf-docx2-shell">
+      {!loaded && <div className="hf-doc-loading hf-docx2-loading">Docxodus 正在渲染红线…</div>}
+      <div
+        className="hf-document-scroll hf-document-docx hf-docx2"
+        ref={scrollRef}
+        onClick={handleClick}
+        style={{ "--document-zoom": zoom / 100 }}
+      />
+    </div>
+  );
 }
 
 function ReviewSummary({ issues, processed, onSelectIssue }) {
